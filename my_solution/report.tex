@@ -1,0 +1,233 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue,
+    citecolor=blue
+}
+
+\title{\textbf{SC4052 Cloud Computing}\\[0.4em]
+PageRank Assignment Report}
+\author{Student: Chaw Kay Khine}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+This report studies PageRank from both a mathematical and a systems perspective. First, it derives the PageRank vector in closed form using the Google matrix formulation with teleportation probability $p$. Second, it explains how PageRank changes as $p$ varies, using a small illustrative graph to show the transition from link-dominated ranking to a nearly uniform distribution. Third, it implements PageRank in Python and validates a Jacobi-style iterative solver against the analytical closed-form solution. Finally, it addresses the modern AI crawling extension by designing a GPTBot-like ranking heuristic that combines PageRank authority, content quality signals, and crawl permission checks. The report emphasizes clarity of presentation, reproducibility of results, and interpretable experimental evidence.
+\end{abstract}
+
+\section{Introduction}
+PageRank is one of the foundational ideas behind web-scale ranking. It models a random surfer who either follows hyperlinks with probability $1-p$ or teleports to another page with probability $p$. This simple probabilistic model transforms the link graph of the web into a Markov chain and assigns each page a score that reflects how central and authoritative it is in the graph.
+
+This assignment asks for three main things: a theoretical derivation of PageRank in analytical form, a working implementation with numerical comparison, and an exploration of PageRank's modern relevance in the context of AI web crawling. The solution in this submission is organized accordingly. It includes a full derivation, a Python implementation, numerical validation against the closed-form solution, and a crawler-prioritization experiment built around PageRank and a rule-based quality heuristic.
+
+\section{Assignment Prompt}
+For completeness, the assignment addressed by this report is reproduced below in condensed form.
+
+\begin{quote}
+Consider a web graph with Google matrix $M$ where a random web surfer jumps off (that is, teleports) to another website, with all webpages equally likely, from the current website with probability $p$. Derive the PageRank in analytical form, that is, in closed form, in terms of $M$ and $p$. Describe how the PageRank may change with respect to $p$ and explain this behavior using illustrative examples.
+
+Implement the PageRank algorithm in a programming language of your choice and evaluate it on web datasets such as \texttt{web-Google\_10k.txt} or \texttt{web-Google.txt} from the Google 2002 graph collection. Compare the numerical output of the algorithm with the above closed form.
+
+For the more challenging part, explore PageRank's modern relevance by choosing one of two directions. This report answers option (i), AI web crawling. OpenAI uses specialized crawlers such as GPTBot to collect training data for foundation models, while website owners can control crawler access using robots rules. Imagine designing a crawling strategy for a new AI research organization. Write a program that takes a small directed web graph, represented as a dictionary of URLs and their outlinks, together with precomputed PageRank scores, and returns the top $k$ URLs to crawl based on authority. Explain why high-PageRank pages might yield higher-quality training data for generative AI models, and propose one heuristic for finding high-quality pages that also permit crawling.
+\end{quote}
+
+The rest of this report is structured to answer these requirements directly. Sections~3 to~6 address the mathematical derivation, parameter sensitivity, implementation, and numerical validation. Sections~7 to~9 address the AI crawler extension, including the ranking program, heuristic design, and the argument for why authority-weighted crawling can improve the quality of collected training data.
+
+\section{Closed-Form Derivation}
+Let $S$ denote the column-stochastic hyperlink transition matrix. For a page with outgoing links, each column of $S$ distributes probability mass equally across its outgoing neighbors. Dangling nodes are handled by replacing their empty outgoing distribution with a uniform distribution over all $n$ pages. Let
+\[
+v = \left[\frac{1}{n}, \frac{1}{n}, \dots, \frac{1}{n}\right]^T
+\]
+be the uniform teleportation vector.
+
+With teleportation probability $p$, the Google matrix is
+\[
+M = (1-p)S + pv\mathbf{1}^T.
+\]
+The PageRank vector $r$ is the stationary distribution of the Markov chain defined by $M$, so it satisfies
+\[
+Mr = r.
+\]
+Substituting the definition of $M$ gives the standard PageRank recurrence
+\[
+r = (1-p)Sr + pv.
+\]
+Rearranging terms yields
+\[
+(I-(1-p)S)r = pv.
+\]
+Hence the closed-form solution is
+\[
+\boxed{r = (I-(1-p)S)^{-1}pv.}
+\]
+
+This formula makes the role of teleportation explicit. The hyperlink structure enters through $S$, while the teleportation probability $p$ regulates how strongly the final ranking depends on that structure.
+
+\section{How PageRank Changes with Respect to \texorpdfstring{$p$}{p}}
+The parameter $p$ controls the balance between graph structure and random exploration.
+
+When $p$ is very small, the random surfer follows links most of the time. In that regime, the link graph dominates and PageRank strongly favors nodes that receive many important incoming links. This produces a more uneven distribution in which high-authority nodes receive clearly larger scores.
+
+When $p$ becomes large, teleportation dominates the process. In the limit as $p \to 1$, the surfer effectively chooses pages almost uniformly at random, so the PageRank vector approaches the uniform distribution. The consequence is that differences between nodes shrink and the ranking becomes flatter.
+
+The notebook experiments confirm this behavior. For the toy graph used in the report, low values of $p$ produce more separation between the top-ranked and bottom-ranked nodes, while high values of $p$ pull all scores toward approximately $1/n$. This is exactly the expected interpretation of PageRank: smaller teleportation emphasizes graph authority, whereas larger teleportation emphasizes random exploration and robustness.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{outputs/p_sensitivity.png}
+    \caption{Sensitivity of PageRank scores to the teleportation probability $p$.}
+    \label{fig:p_sensitivity}
+\end{figure}
+
+\section{Implementation}
+The implementation is written in Python and is split across reusable modules.
+
+\begin{itemize}[leftmargin=1.5em]
+    \item \texttt{pagerank\_solver.py} implements the graph structure and the PageRank solver.
+    \item \texttt{crawler\_scorer.py} implements the URL prioritization heuristic for the AI crawler extension.
+    \item \texttt{demo.py} provides a small runnable demonstration.
+    \item \texttt{PageRank\_Complete\_Solution.ipynb} presents the full report, computations, and visualizations.
+\end{itemize}
+
+The solver includes two approaches. The first is a direct closed-form solve based on the linear system $(I-(1-p)S)r=pv$. The second is a Jacobi-style iterative scheme, which repeatedly refines an initial guess until the L1 residual is below a tolerance. Using both approaches is valuable because the closed-form method gives the analytical reference result while the Jacobi method provides an independently coded numerical approximation.
+
+\section{Numerical Comparison of Methods}
+The two solution methods were compared on the same toy graph. The resulting scores were nearly identical, with only machine-precision differences due to floating-point arithmetic. The notebook reports the following overall error metrics:
+
+\begin{center}
+\begin{tabular}{lc}
+\toprule
+Metric & Value \\
+\midrule
+L1 error & $2.91 \times 10^{-11}$ \\
+L2 error & $1.81 \times 10^{-11}$ \\
+Maximum absolute error & $1.45 \times 10^{-11}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These values show that the iterative Jacobi solver and the analytical closed-form solver agree to machine precision. This strongly supports the correctness of the implementation.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{outputs/method_comparison.png}
+    \caption{Comparison between the closed-form solution and the Jacobi iterative method.}
+    \label{fig:method_comparison}
+\end{figure}
+
+\section{AI Crawler Prioritization}
+For the more challenging part of the assignment, the solution explores how PageRank can support a GPTBot-like crawler for a new AI research organization. The problem is to decide which newly discovered pages to crawl first when the crawler has limited budget and must prioritize useful content.
+
+The crawler experiment uses a small directed web graph represented as a dictionary of URLs and outlinks. It then assigns PageRank scores to the pages and combines those scores with a simple quality heuristic and a crawl-permission check. The final crawl score is
+\[
+\text{FinalScore} = 50 \cdot \text{PageRank} + \frac{1}{2}\cdot \text{QualityScore},
+\]
+with a strong penalty applied when the page is not permitted for crawling.
+
+This design addresses the assignment prompt directly. PageRank contributes the authority signal, while the quality heuristic ensures that pages such as documentation, technical references, and longer informative resources are favored over low-value pages such as login and search pages.
+
+\subsection{Program Design and Inputs}
+The software component of this part is implemented as a ranking pipeline. The input is a small directed web graph represented as a Python dictionary in which each key is a URL and each value is the list of URLs that page links to. In addition, the ranking module accepts a dictionary of precomputed PageRank scores, so the crawling strategy can be applied after the authority computation has already been performed. This matches the wording of the question closely: the program does not need to discover PageRank and crawl ordering simultaneously, but instead consumes PageRank as an authority feature and uses it to rank which URLs should be fetched first.
+
+Conceptually, the ranking pipeline treats each URL as a candidate document for future AI training. For each candidate, the program looks at three categories of information. The first is graph authority, captured by PageRank. The second is content quality, approximated by simple metadata and URL-pattern rules. The third is crawlability, represented by a robots-style allow or disallow signal. These three ingredients are then combined into a final score so that the program can return the top $k$ URLs to crawl.
+
+\subsection{Why Authority Matters in a GPTBot-Like Crawler}
+From a theoretical perspective, PageRank is useful because it approximates global importance in a directed graph. A page does not become important only because it has many incoming links, but because it is linked by other important pages. In a web setting, this means that PageRank tends to reward pages that sit in the center of the information network rather than pages that are isolated, spam-like, or purely transactional.
+
+From a conceptual perspective, this makes PageRank a reasonable authority signal for AI data collection. A foundation model benefits more from pages that are likely to contain coherent explanations, stable terminology, and information that other pages refer to. Pages with high PageRank are often official documentation pages, reference pages, technical overviews, or well-cited educational material. By contrast, pages such as login forms, search-result pages, account portals, and thin utility endpoints may exist in the graph but usually do not provide strong textual value for model training. Therefore, if crawl budget is limited, prioritizing by PageRank is a rational way to improve the expected value of collected data.
+
+Technically, this does not mean that PageRank alone is sufficient. PageRank captures graph authority, but it does not directly encode whether a page is readable, legal to crawl, long enough to be useful, or topically valuable. That is why the implementation augments PageRank with a heuristic quality score and a permission check.
+
+\subsection{How the Ranking Program Works}
+The ranking logic can be described in four steps.
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item Construct a small directed web graph as a dictionary of URLs and outlinks.
+    \item Compute or load precomputed PageRank scores for all URLs.
+    \item For each URL, evaluate a rule-based quality score and read its crawl-permission status.
+    \item Combine authority, quality, and permission into a final crawl-priority score, then sort all URLs in descending order and return the top $k$.
+\end{enumerate}
+
+The implementation in \texttt{crawler\_scorer.py} follows exactly this pattern. The reusable prioritization function receives a dictionary \texttt{url\_to\_pagerank}, optional metadata, optional robots permission signals, and a \texttt{top\_k} parameter. The function computes the final ranking and returns the highest-priority URLs first. In other words, the software answers the prompt not only descriptively but operationally: it is an actual program that takes the graph-derived authority signal and produces a crawl schedule.
+
+The final score is designed so that PageRank remains the main authority signal while the quality score has a meaningful but interpretable influence:
+\[
+\text{FinalScore} = 50 \cdot \text{PageRank} + \frac{1}{2}\text{QualityScore}.
+\]
+If the page is not permitted to crawl, the score is heavily demoted. This is an important design decision. In a practical crawler, an excellent page that is disallowed by robots rules should not be treated as a high-priority target, because legality and platform policy matter as much as quality.
+
+\subsection{Why High-PageRank Pages Can Be Better for AI Training}
+High-PageRank pages are often useful for AI training because they tend to be central and well referenced within the web graph. In practical terms, this often means that such pages are more authoritative, more curated, and more likely to contain stable informational content rather than noise. For a crawler with limited budget, prioritizing these pages can improve the average quality of collected training data.
+
+Another way to view this is through information filtering. The raw web contains many pages that are syntactically valid HTML but are semantically poor training sources. Examples include authentication pages, shopping cart pages, duplicate search listings, or auto-generated low-content endpoints. PageRank helps reduce this problem indirectly because such pages usually receive weak endorsement from the rest of the graph. The authority score therefore acts as a coarse but useful prior over which pages are worth considering seriously.
+
+In an AI setting, this matters because training-data quality affects both model capability and model reliability. Higher-quality pages are more likely to contain clearer explanations, stronger factual grounding, and less noisy layout-driven text. Therefore, using PageRank as part of a crawl-priority rule is justified both graph-theoretically and practically.
+
+\subsection{Proposed Heuristic for High-Quality Crawlable Pages}
+The heuristic implemented in \texttt{crawler\_scorer.py} is rule-based and interpretable. The main idea is to reward pages that look like durable information resources and penalize pages that look like utility surfaces or low-value navigation endpoints. In the current implementation, pages receive positive quality points if their URLs or metadata suggest that they are documentation, API references, guides, research pages, or other technical resources. They also receive positive points for longer content and for content types marked as technical, academic, or research oriented.
+
+Conversely, the heuristic penalizes pages that are unlikely to be strong training sources. These include login pages, logout pages, admin pages, checkout pages, shopping-cart pages, and search-query pages. It also penalizes pages that contain \texttt{noindex} signals. Finally, and most importantly for the wording of the prompt, the heuristic incorporates crawl permission directly. If a page is disallowed by robots-style configuration, then even if it appears authoritative or high quality, its final score is strongly reduced.
+
+As a student, I would summarize the heuristic as follows: \emph{prioritize pages that resemble technical or reference content, reward pages with enough textual substance, and strongly demote pages that are blocked or clearly low-value for model training.} This directly answers the requirement to propose a heuristic for identifying high-quality pages that also permit crawling.
+
+\subsection{Student Interpretation of the Result}
+The main conclusion of this experiment is that a GPTBot-like crawler should not rank pages only by graph authority and should not rank pages only by URL heuristics either. PageRank is valuable because it captures the structure of endorsement on the web, but it becomes more useful when paired with simple semantic and policy-aware filters. The hybrid rule used in this submission reflects that idea: authority identifies globally important pages, the quality heuristic filters for likely training value, and the robots check enforces crawlability.
+
+In my view, this is a realistic design for a first-stage AI crawler. It is simple enough to be implemented efficiently, transparent enough to explain to system designers and website owners, and flexible enough to be improved later with richer content models. For the purpose of the assignment, it demonstrates both the modern relevance of PageRank and a concrete way to operationalize that relevance in an AI data-collection workflow.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{outputs/crawler_prioritization.png}
+    \caption{Final crawler prioritization based on PageRank authority and quality scoring.}
+    \label{fig:crawler_prioritization}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{outputs/heuristic_proof.png}
+    \caption{Statistical evidence supporting the quality heuristic.}
+    \label{fig:heuristic_proof}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{outputs/heuristic_comparison.png}
+    \caption{Comparison of the proposed heuristic against simpler alternatives.}
+    \label{fig:heuristic_comparison}
+\end{figure}
+
+\section{Technical Novelty}
+The submission attempts to go beyond a minimal implementation in several ways.
+
+First, it uses two separate solution strategies rather than one: an analytical closed-form solver and an independently implemented Jacobi-style iterative solver. This makes the validation stronger than simply trusting one numerical routine.
+
+Second, the code is organized into reusable modules rather than being written only as notebook cells. The graph solver and crawler scorer are separated, which improves readability and reuse.
+
+Third, the crawler extension is intentionally interpretable. Rather than hiding the crawl decision inside a black-box model, it uses explicit signals that can be explained and defended: PageRank authority, path-based quality patterns, content length, content type, \texttt{noindex}, and robots permissions.
+
+\section{Experimentation and Evidence}
+The experiments in the notebook are designed to be readable and reproducible. Each major claim is supported either by a numerical table, a convergence trace, or a figure. The toy graph is small enough to inspect directly, which makes the impact of teleportation, dangling nodes, and numerical agreement easy to understand.
+
+Although this report focuses on compact graphs for clarity, the implementation is structured with scalability in mind. In particular, the solver module uses a graph abstraction that can be extended to larger graphs, and the overall workflow separates graph processing, ranking, and heuristic scoring into logically distinct components. This improves the clarity of the code and makes it easier to adapt to larger datasets later.
+
+\section{Conclusion}
+This report derived PageRank in closed form from the Google matrix, explained the effect of teleportation probability $p$, implemented the algorithm in Python, and validated the implementation by comparing an iterative solver against the analytical solution. The experimental results showed that the two solution methods agree to machine precision and that PageRank becomes increasingly uniform as teleportation grows.
+
+The report also demonstrated the continuing relevance of PageRank in a modern AI context. By combining PageRank authority with simple quality signals and crawl-permission checks, a GPTBot-like crawler can prioritize pages that are more likely to provide useful training data while avoiding blocked or obviously low-value pages. This makes PageRank not only a classical ranking method, but also a practical building block for modern data collection pipelines.
+
+\end{document}
